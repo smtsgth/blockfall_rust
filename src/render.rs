@@ -118,6 +118,8 @@ pub struct View {
     pub cols: i32,
     pub rows: i32,
     pub next_shown: bool,
+    /// Width of the HOLD / NEXT columns in cells (PANEL_UNITS or narrower).
+    pub panel_units: f32,
 }
 
 pub const HEADER_H: f32 = 80.0;
@@ -137,69 +139,87 @@ impl View {
         (self.field_x + x * self.cell, self.field_bottom - (y + 1.0) * self.cell)
     }
     pub fn panel_w(&self) -> f32 {
-        self.cell * PANEL_UNITS
+        self.cell * self.panel_units
     }
     /// Left edge of the whole player block (HOLD panel).
     pub fn left(&self) -> f32 {
         self.field_x - self.panel_w() - GAP
     }
     /// Right edge of the whole player block.
-    #[cfg(test)]
     pub fn right(&self) -> f32 {
         self.field_x + self.width() + if self.next_shown { GAP + self.panel_w() } else { GAP * 0.5 }
     }
 }
 
+/// Side-panel widths (cells) tried by the layout, roomiest first. Narrower panels
+/// leave more width for the fields when several players sit in one row.
+const PANEL_CHOICES: [f32; 3] = [PANEL_UNITS, 4.0, 3.4];
+/// Corners kept clear for the title (left) and the "alive" counter (right) when
+/// the boards are allowed to rise into the header band.
+const TITLE_CORNER_W: f32 = 250.0;
+const ALIVE_CORNER_W: f32 = 180.0;
+
 /// Arrange `n` players on a `screen_w`×`screen_h` window (design_spec §28):
-/// tries every column count and keeps the grid that gives the largest cells.
+/// tries every column count, side-panel width and (when the boards stay clear of
+/// the title corners) the header band, and keeps the layout with the largest cells.
 /// `block_px` (Some) caps the cell size (setting "block size", §26).
 #[allow(clippy::too_many_arguments)]
 pub fn compute_layout(n: usize, screen_w: f32, screen_h: f32, cols: i32, rows: i32, next_count: u32, hold_slots: usize, block_px: Option<f32>) -> Vec<View> {
     let n = n.max(1);
     let next_shown = next_count > 0;
-    let width_units = cols as f32 + PANEL_UNITS + if next_shown { PANEL_UNITS } else { 0.0 };
-    let width_px = GAP * if next_shown { 2.0 } else { 1.5 } + GAP; // gaps + margin between blocks
     // the column under HOLD (hold slots + stats) must fit; keep fields at least that tall
     let height_units = NAME_UNITS + (rows as f32).max(hold_units(hold_slots) + 11.5);
-    let height_px = GAP;
+    let width_px = GAP * if next_shown { 2.0 } else { 1.5 } + GAP; // gaps + margin between blocks
     let avail_w = screen_w - GAP;
-    let avail_h = screen_h - HEADER_H - FOOTER_H;
 
-    let mut best = (0.0f32, 1usize);
-    for grid_cols in 1..=n {
-        let grid_rows = n.div_ceil(grid_cols);
-        let cw = (avail_w / grid_cols as f32 - width_px) / width_units;
-        let ch = (avail_h / grid_rows as f32 - height_px) / height_units;
-        let c = cw.min(ch);
-        if c > best.0 {
-            best = (c, grid_cols);
+    let mut best: Option<(f32, Vec<View>)> = None;
+    for top_reserved in [HEADER_H, GAP] {
+        let avail_h = screen_h - top_reserved - FOOTER_H;
+        for panel_units in PANEL_CHOICES {
+            let width_units = cols as f32 + panel_units + if next_shown { panel_units } else { 0.0 };
+            for grid_cols in 1..=n {
+                let grid_rows = n.div_ceil(grid_cols);
+                let cw = (avail_w / grid_cols as f32 - width_px) / width_units;
+                let ch = (avail_h / grid_rows as f32 - GAP) / height_units;
+                let mut c = cw.min(ch).floor().max(4.0);
+                if let Some(px) = block_px {
+                    c = c.min(px);
+                }
+                if best.as_ref().is_some_and(|(b, _)| c <= *b) {
+                    continue;
+                }
+                let views = place(n, screen_w, top_reserved, avail_h, grid_cols, c, cols, rows, panel_units, next_shown, width_units, width_px, height_units);
+                let header_ok = top_reserved >= HEADER_H
+                    || views.iter().all(|v| v.top() - NAME_UNITS * c >= HEADER_H || (v.left() >= TITLE_CORNER_W && v.right() <= screen_w - ALIVE_CORNER_W));
+                if header_ok {
+                    best = Some((c, views));
+                }
+            }
         }
     }
-    let (fit, grid_cols) = best;
-    let mut c = fit.floor().max(4.0);
-    if let Some(px) = block_px {
-        c = c.min(px);
-    }
+    best.map(|(_, v)| v).unwrap_or_default()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place(n: usize, screen_w: f32, top_reserved: f32, avail_h: f32, grid_cols: usize, c: f32, cols: i32, rows: i32, panel_units: f32, next_shown: bool, width_units: f32, width_px: f32, height_units: f32) -> Vec<View> {
     let grid_rows = n.div_ceil(grid_cols);
     let block_w = width_units * c + width_px;
-    let block_h = height_units * c + height_px;
+    let block_h = height_units * c + GAP;
     let total_h = block_h * grid_rows as f32;
-    let top0 = HEADER_H + (avail_h - total_h).max(0.0) / 2.0;
-
-    let mut views = Vec::with_capacity(n);
-    for i in 0..n {
-        let r = i / grid_cols;
-        let k = i % grid_cols;
-        let in_row = (n - r * grid_cols).min(grid_cols);
-        let row_w = block_w * in_row as f32;
-        let left0 = (screen_w - row_w) / 2.0;
-        let bx = left0 + k as f32 * block_w + GAP * 0.5;
-        let by = top0 + r as f32 * block_h;
-        let field_x = bx + PANEL_UNITS * c + GAP;
-        let field_top = by + NAME_UNITS * c;
-        views.push(View { field_x, field_bottom: field_top + rows as f32 * c, cell: c, cols, rows, next_shown });
-    }
-    views
+    let top0 = top_reserved + (avail_h - total_h).max(0.0) / 2.0;
+    (0..n)
+        .map(|i| {
+            let r = i / grid_cols;
+            let k = i % grid_cols;
+            let in_row = (n - r * grid_cols).min(grid_cols);
+            let left0 = (screen_w - block_w * in_row as f32) / 2.0;
+            let bx = left0 + k as f32 * block_w + GAP * 0.5;
+            let by = top0 + r as f32 * block_h;
+            let field_x = bx + panel_units * c + GAP;
+            let field_top = by + NAME_UNITS * c;
+            View { field_x, field_bottom: field_top + rows as f32 * c, cell: c, cols, rows, next_shown, panel_units }
+        })
+        .collect()
 }
 
 // ------------------------------------------------------------------ drawing
@@ -328,9 +348,11 @@ fn draw_player(th: &Theme, v: View, p: &Player, target_name: Option<&str>, mode:
     let game = &p.game;
     let c = v.cell;
     let pw = v.panel_w();
-    let mini = c * 0.72;
-    let small = (c * 0.72).clamp(10.0, 20.0);
-    let title_font = (c * 0.75).clamp(10.0, 22.0);
+    // narrower side panels (crowded layouts) get proportionally smaller contents
+    let k = v.panel_units / PANEL_UNITS;
+    let mini = c * 0.72 * k;
+    let small = (c * 0.72 * k).clamp(10.0, 20.0);
+    let title_font = (c * 0.75 * k).clamp(10.0, 22.0);
 
     // HOLD (0..=5 slots, oldest at the top = the one that comes out next when full)
     let hx = v.left();
@@ -372,14 +394,14 @@ fn draw_player(th: &Theme, v: View, p: &Player, target_name: Option<&str>, mode:
     }
     for (label, value) in stats {
         draw_text(label, hx, sy, small, rgb(th.dim));
-        draw_text(&value, hx, sy + c * 0.95, quantize(c * 1.05), rgb(th.text));
-        sy += c * 2.3;
+        draw_text(&value, hx, sy + c * 0.95 * k, quantize((c * 1.05 * k).max(12.0)), rgb(th.text));
+        sy += c * 2.3 * k.max(0.85);
     }
 
     // Combo panel (§41): clears in the streak and total lines, kept 5 s after it ends
     if let Some(cd) = game.combo {
         let alpha = cd.linger.map_or(1.0, |t| (t as f32).min(1.0));
-        let big = quantize((c * 1.0).clamp(14.0, 30.0));
+        let big = quantize((c * k).clamp(12.0, 30.0));
         let col = if cd.linger.is_some() { rgba(th.dim, alpha) } else { rgba(th.accent, alpha) };
         let y0 = sy + 2.0;
         draw_text(format!("{} {}{}", t("連続", "COMBO"), cd.clears, t("回", "")), hx, y0, big, col);
@@ -542,7 +564,9 @@ mod tests {
         for v in views {
             assert!(v.left() >= -0.5, "left {v:?}");
             assert!(v.right() <= w + 0.5, "right {} > {w}: {v:?}", v.right());
-            assert!(v.top() - NAME_UNITS * v.cell >= HEADER_H - 0.5, "top {v:?}");
+            let block_top = v.top() - NAME_UNITS * v.cell;
+            let clear_of_corners = v.left() >= TITLE_CORNER_W - 0.5 && v.right() <= w - ALIVE_CORNER_W + 0.5;
+            assert!(block_top >= HEADER_H - 0.5 || (clear_of_corners && block_top >= GAP - 0.5), "top {v:?}");
             assert!(v.field_bottom <= h - FOOTER_H + 0.5, "bottom {v:?}");
         }
         // no two player blocks overlap
@@ -582,5 +606,18 @@ mod tests {
         // 8 players on 1280x760 use a multi-row grid
         let rows: std::collections::BTreeSet<i32> = eight.iter().map(|v| v.field_bottom as i32).collect();
         assert!(rows.len() >= 2);
+    }
+
+    /// Few players get bigger boards: narrower side panels / the header band are used
+    /// when that enlarges the cells (1280x760, 10x20, NEXT 5, HOLD 1).
+    #[test]
+    fn few_players_get_larger_cells() {
+        let cell = |n| compute_layout(n, 1280.0, 760.0, 10, 20, 5, 1, None)[0].cell;
+        // sizes with the old fixed layout were 1p 29, 3p 19, 4p 14
+        assert!(cell(1) >= 32.0, "1p {}", cell(1));
+        assert!(cell(3) >= 22.0, "3p {}", cell(3));
+        assert!(cell(4) >= 16.0, "4p {}", cell(4));
+        // a roomy layout keeps the full-width panels
+        assert_eq!(compute_layout(2, 1920.0, 1080.0, 10, 20, 5, 1, None)[0].panel_units, PANEL_UNITS);
     }
 }
