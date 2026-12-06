@@ -86,6 +86,22 @@ pub fn text_centered(text: &str, cx: f32, y: f32, size: u16, color: Color) {
     draw_text(text, cx - m.width / 2.0, y, size as f32, color);
 }
 
+/// Picks the most detailed candidate text (first = most detailed) and a font size
+/// (max_size down to 10) so that it fits within max_w. Falls back to the last
+/// candidate at size 10.
+pub fn fit_header(candidates: &[String], max_size: u16, max_w: f32) -> (String, u16) {
+    for text in candidates {
+        let mut size = max_size;
+        while size >= 10 {
+            if measure_text(text, None, size, 1.0).width <= max_w {
+                return (text.clone(), size);
+            }
+            size -= 2;
+        }
+    }
+    (candidates.last().cloned().unwrap_or_default(), 10)
+}
+
 /// Selected background (design_spec §32).
 pub fn draw_background(th: &Theme, background: usize, time: f32) {
     crate::background::draw(background, th, time);
@@ -316,17 +332,6 @@ fn draw_player(th: &Theme, v: View, p: &Player, target_name: Option<&str>, mode:
     let small = (c * 0.72).clamp(10.0, 20.0);
     let title_font = (c * 0.75).clamp(10.0, 22.0);
 
-    // Name (+ wins and last attack target in versus)
-    let mut name = p.name.clone();
-    if mode == Mode::Versus {
-        name = format!("{name}  {}{}", p.wins, t("勝", "W"));
-        if let Some(t) = target_name {
-            name = format!("{name}  ▶{t}");
-        }
-    }
-    let name_font = quantize((c * 0.85).clamp(12.0, 26.0)) as u16;
-    text_centered(&name, v.field_x + v.width() / 2.0, v.top() - c * 0.45, name_font, rgb(th.text));
-
     // HOLD (0..=5 slots, oldest at the top = the one that comes out next when full)
     let hx = v.left();
     let slots = game.config.hold_slots;
@@ -396,6 +401,25 @@ fn draw_player(th: &Theme, v: View, p: &Player, target_name: Option<&str>, mode:
     }
 
     draw_field(th, v, game, &p.fx, settings, time);
+
+    // Name (+ wins and last attack target in versus), shrunk to fit above the field
+    let mut candidates = vec![p.name.clone()];
+    if mode == Mode::Versus {
+        let with_wins = format!("{}  {}{}", p.name, p.wins, t("勝", "W"));
+        candidates = vec![with_wins.clone(), p.name.clone()];
+        if let Some(t) = target_name {
+            candidates.insert(0, format!("{with_wins}  ▶{t}"));
+        }
+    }
+    let name_font = quantize((c * 0.85).clamp(12.0, 26.0)) as u16;
+    let (name, size) = fit_header(&candidates, name_font, v.width() + c);
+    // Drawn after the field so a piece in the spawn rows above the frame never hides it.
+    let (nx, ny) = (v.field_x + v.width() / 2.0, v.top() - c * 0.45);
+    for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+        text_centered(&name, nx + dx, ny + dy, size, Color::new(1.0, 1.0, 1.0, 0.85));
+    }
+    text_centered(&name, nx, ny, size, rgb(th.text));
+
 
     // Popups (GO!, level up, perfect clear)
     for (i, pp) in p.fx.popups.iter().enumerate() {

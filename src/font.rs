@@ -11,12 +11,22 @@ pub fn fonts_dir() -> PathBuf {
     PathBuf::from(windir).join("Fonts")
 }
 
+/// Japanese-capable fonts on Linux / macOS, tried after the Windows ones.
+pub const FALLBACK_PATHS: [&str; 6] = [
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
+    "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
+    "/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+];
+
 pub fn candidate_paths() -> Vec<PathBuf> {
     let dir = fonts_dir();
-    CANDIDATES.iter().map(|n| dir.join(n)).collect()
+    CANDIDATES.iter().map(|n| dir.join(n)).chain(FALLBACK_PATHS.iter().map(PathBuf::from)).collect()
 }
 
-/// Loads the first usable Windows font and makes it macroquad's default font.
+/// Loads the first usable font (Windows first, then Linux / macOS fallbacks) and makes it macroquad's default font.
 /// Returns the file name used, or None (built-in font stays active).
 pub fn install_windows_font() -> Option<String> {
     for path in candidate_paths() {
@@ -41,9 +51,8 @@ mod tests {
 
     /// The first available font must parse (TTC index 0) and contain Japanese glyphs.
     #[test]
-    #[cfg(windows)]
     fn first_font_parses_and_has_japanese() {
-        let path = candidate_paths().into_iter().find(|p| p.exists()).unwrap();
+        let Some(path) = candidate_paths().into_iter().find(|p| p.exists()) else { return };
         let bytes = std::fs::read(&path).unwrap();
         let font = fontdue::Font::from_bytes(bytes.as_slice(), fontdue::FontSettings::default())
             .unwrap_or_else(|e| panic!("{path:?}: {e}"));
