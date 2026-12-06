@@ -25,3 +25,6 @@ rustc-ice-*.txt
 
 # BLOCKFALL user settings (written next to the executable)
 blockfall_settings.txt
+
+# Release packages (built locally, not tracked)
+dist/
