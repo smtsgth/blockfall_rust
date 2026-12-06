@@ -102,6 +102,15 @@ pub fn fit_header(candidates: &[String], max_size: u16, max_w: f32) -> (String, 
     (candidates.last().cloned().unwrap_or_default(), 10)
 }
 
+/// Largest font size (from `size` down to 10) at which `text` is at most `max_w` wide.
+pub fn fit_size(text: &str, size: f32, max_w: f32) -> f32 {
+    let mut s = size;
+    while s > 10.0 && measure_text(text, None, s as u16, 1.0).width > max_w {
+        s -= 1.0;
+    }
+    s
+}
+
 /// Selected background (design_spec §32).
 pub fn draw_background(th: &Theme, background: usize, time: f32) {
     crate::background::draw(background, th, time);
@@ -351,8 +360,12 @@ fn draw_player(th: &Theme, v: View, p: &Player, target_name: Option<&str>, mode:
     // narrower side panels (crowded layouts) get proportionally smaller contents
     let k = v.panel_units / PANEL_UNITS;
     let mini = c * 0.72 * k;
-    let small = (c * 0.72 * k).clamp(10.0, 20.0);
-    let title_font = (c * 0.75 * k).clamp(10.0, 22.0);
+    // text shrinks more gently than the panel (sqrt), with a readable minimum;
+    // long lines are fitted to the stats column (panel + gap) instead
+    let tk = k.sqrt();
+    let text_w = pw + GAP * 0.75;
+    let small = (c * 0.72 * tk).clamp(13.0, 20.0);
+    let title_font = (c * 0.75 * tk).clamp(12.0, 22.0);
 
     // HOLD (0..=5 slots, oldest at the top = the one that comes out next when full)
     let hx = v.left();
@@ -394,18 +407,22 @@ fn draw_player(th: &Theme, v: View, p: &Player, target_name: Option<&str>, mode:
     }
     for (label, value) in stats {
         draw_text(label, hx, sy, small, rgb(th.dim));
-        draw_text(&value, hx, sy + c * 0.95 * k, quantize((c * 1.05 * k).max(12.0)), rgb(th.text));
-        sy += c * 2.3 * k.max(0.85);
+        let vs = fit_size(&value, quantize((c * 1.05 * tk).max(20.0)), text_w);
+        draw_text(&value, hx, sy + vs * 0.9, vs, rgb(th.text));
+        sy += (c * 2.3).max(small + vs * 1.25);
     }
 
     // Combo panel (§41): clears in the streak and total lines, kept 5 s after it ends
     if let Some(cd) = game.combo {
         let alpha = cd.linger.map_or(1.0, |t| (t as f32).min(1.0));
-        let big = quantize((c * k).clamp(12.0, 30.0));
+        let big = quantize((c * tk).clamp(18.0, 30.0));
         let col = if cd.linger.is_some() { rgba(th.dim, alpha) } else { rgba(th.accent, alpha) };
         let y0 = sy + 2.0;
-        draw_text(format!("{} {}{}", t("連続", "COMBO"), cd.clears, t("回", "")), hx, y0, big, col);
-        draw_text(format!("{}{}", cd.lines, t("行", " LINES")), hx, y0 + big * 1.05, big, rgba(th.text, alpha));
+        let l1 = format!("{} {}{}", t("連続", "COMBO"), cd.clears, t("回", ""));
+        let l2 = format!("{}{}", cd.lines, t("行", " LINES"));
+        let big = fit_size(&l1, big, text_w).min(fit_size(&l2, big, text_w));
+        draw_text(&l1, hx, y0, big, col);
+        draw_text(&l2, hx, y0 + big * 1.05, big, rgba(th.text, alpha));
         sy += big * 2.3;
     }
 
@@ -416,7 +433,8 @@ fn draw_player(th: &Theme, v: View, p: &Player, target_name: Option<&str>, mode:
         let pop = 1.0 + 0.5 * (1.0 - (age / 0.15).min(1.0));
         let mut y = sy + 4.0;
         for line in ev.label() {
-            draw_text(&line, hx, y, quantize(small * pop), rgba(th.accent, alpha));
+            let size = fit_size(&line, quantize(small * pop), text_w);
+            draw_text(&line, hx, y, size, rgba(th.accent, alpha));
             y += small * 1.2;
         }
         draw_text(format!("+{}", ev.points), hx, y, small, rgba(th.text, alpha));
